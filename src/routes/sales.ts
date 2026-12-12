@@ -1,13 +1,14 @@
 import { Router } from 'express';
 import { requireMainAdmin } from '../middleware/authMiddleware';
 import { SaleController } from '../controllers/saleController';
+import { hideCostsFromBranchAdmins } from '../middleware/hideCosts';
 
 const router = Router();
 
 // ========== MAIN SALES ROUTES ==========
 
 // POST /api/sales - Create new sale
-router.post('/', SaleController.createSale);
+router.post('/', hideCostsFromBranchAdmins, SaleController.createSale);
   
 // GET /api/sales - Get all sales with pagination
 router.get('/', requireMainAdmin, SaleController.getSales);

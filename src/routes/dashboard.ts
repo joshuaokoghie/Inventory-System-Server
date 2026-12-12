@@ -4,6 +4,9 @@ import { DashboardController } from '../controllers/dashboardController';
 
 const router = Router();
 
+// The whole dashboard (takings, profit, stock worth) is for the owner only.
+router.use(requireMainAdmin);
+
 // GET /api/dashboard/summary - Get main dashboard metrics
 router.get('/summary', requireMainAdmin, DashboardController.getDashboardSummary);
 

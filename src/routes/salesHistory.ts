@@ -1,7 +1,11 @@
 import { Router } from 'express';
 import { SaleController } from '../controllers/saleController';
+import { hideCostsFromBranchAdmins } from '../middleware/hideCosts';
 
 const router = Router();
+
+// The cashier's history: branch admins get it without profit or buying prices.
+router.use(hideCostsFromBranchAdmins);
 
 // POST /api/sales-history - Create new sale
 router.post('/', SaleController.createSale);
