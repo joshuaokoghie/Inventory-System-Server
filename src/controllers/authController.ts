@@ -47,16 +47,30 @@ export class AuthController {
         ORDER BY p.role DESC, ph.name NULLS FIRST
       `);
 
-      // Email addresses live in Supabase Auth, readable only with the secret key.
-      const emails = new Map<string, string>();
+      // Emails and sign-in times live in Supabase Auth, readable only with the
+      // secret key.
+      const authUsers = new Map<string, { email: string | null; lastSignInAt: string | null }>();
       if (supabaseAdmin) {
         const { data, error } = await supabaseAdmin.auth.admin.listUsers({ perPage: 1000 });
-        if (!error) data.users.forEach((u) => u.email && emails.set(u.id, u.email));
+        if (!error) {
+          data.users.forEach((u) =>
+            authUsers.set(u.id, { email: u.email ?? null, lastSignInAt: u.last_sign_in_at ?? null })
+          );
+        }
       }
 
       res.json({
         success: true,
-        data: rows.map((r) => ({ ...r, email: emails.get(r.id) ?? null }))
+        data: rows.map((r) => ({
+          id: r.id,
+          role: r.role,
+          username: r.username,
+          pharmacyId: r.pharmacy_id,
+          pharmacyName: r.pharmacy_name,
+          createdAt: r.created_at,
+          email: authUsers.get(r.id)?.email ?? null,
+          lastSignInAt: authUsers.get(r.id)?.lastSignInAt ?? null
+        }))
       });
     } catch (error) {
       console.error('List accounts error:', error);
