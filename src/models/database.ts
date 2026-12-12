@@ -3,11 +3,15 @@ import { pool, checkDatabaseConnection } from '../config/database';
 import { currentClaims } from '../db/requestContext';
 
 // Every query runs as the signed-in user. In a transaction, the connection
-// switches to the `authenticated` role and sets the user's verified JWT claims,
-// which is what Supabase's Data API does. Row Level Security then decides
-// which rows the query can see or change, and auth.uid() works in SQL. Both
-// settings are transaction-local, so nothing leaks to the next request that
-// reuses the pooled connection.
+// switches to the `pos_user` role and sets the user's verified JWT claims.
+// Row Level Security then decides which rows the query can see or change
+// (private.current_user_id() gives the user's id in SQL). Both settings are
+// transaction-local, so nothing leaks to the next request that reuses the
+// pooled connection.
+//
+// pos_user is a role only this server can switch to. Signed-in users calling
+// Supabase's Data API directly get the `authenticated` role, which has no
+// table access, so every read and write goes through this server's rules.
 //
 // A query with no signed-in user is refused here, and pos_api has no table
 // privileges of its own, so Postgres would refuse it too.
@@ -51,7 +55,7 @@ class DatabaseService {
     try {
       await client.query('BEGIN');
       await client.query(
-        "select set_config('role', 'authenticated', true), set_config('request.jwt.claims', $1, true)",
+        "select set_config('role', 'pos_user', true), set_config('request.jwt.claims', $1, true)",
         [JSON.stringify(claims)]
       );
       const result = await work(client);

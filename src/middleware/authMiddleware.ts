@@ -62,7 +62,7 @@ async function loadAuth(token: string): Promise<AuthInfo | 'invalid' | 'no-profi
 
   const profile = await runAsUser(claims, () =>
     dbService.get<{ role: AdminRole; pharmacy_id: string | null; username: string | null }>(
-      'select role, pharmacy_id, username from public.profiles where id = auth.uid()'
+      'select role, pharmacy_id, username from public.profiles where id = private.current_user_id()'
     )
   );
   if (!profile) return 'no-profile';
