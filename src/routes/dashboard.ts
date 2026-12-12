@@ -1,16 +1,17 @@
 import { Router } from 'express';
+import { requireMainAdmin } from '../middleware/authMiddleware';
 import { DashboardController } from '../controllers/dashboardController';
 
 const router = Router();
 
 // GET /api/dashboard/summary - Get main dashboard metrics
-router.get('/summary', DashboardController.getDashboardSummary);
+router.get('/summary', requireMainAdmin, DashboardController.getDashboardSummary);
 
 // GET /api/dashboard/sales-trend - Get sales trend data for charts
 router.get('/sales-trend', DashboardController.getSalesTrend);
 
 // GET /api/dashboard/categories - Get category distribution
-router.get('/categories', DashboardController.getCategoryDistribution);
+router.get('/categories', requireMainAdmin, DashboardController.getCategoryDistribution);
 
 // GET /api/dashboard/recent-sales - Get recent sales
 router.get('/recent-sales', DashboardController.getRecentSales);
