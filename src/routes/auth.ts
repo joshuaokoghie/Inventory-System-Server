@@ -1,29 +1,19 @@
 // src/routes/auth.ts
+// Mounted under /api/auth, behind requireUser. Sign-in itself happens in the
+// browser with Supabase Auth.
 import { Router } from 'express';
 import { AuthController } from '../controllers/authController';
-import { AuthMiddleware } from '../middleware/authMiddleware';
+import { requireMainAdmin } from '../middleware/authMiddleware';
 
 const router = Router();
 
-// POST /api/auth/create-account - Create owner account
-router.post('/create-account', AuthController.createAccount);
+// GET /api/auth/me - the signed-in admin, their role and branch
+router.get('/me', AuthController.me);
 
-// POST /api/auth/login - Owner login
-router.post('/login', AuthController.login);
+// GET /api/auth/accounts - all admin accounts (main admin only)
+router.get('/accounts', requireMainAdmin, AuthController.listAccounts);
 
-// GET /api/auth/security-questions/:username - Get security questions for recovery
-router.get('/security-questions/:username', AuthController.getSecurityQuestions);
-
-// POST /api/auth/reset-password - Reset password with security questions and recovery code
-router.post('/reset-password', AuthController.resetPassword);
-
-// POST /api/auth/change-password - Change password (requires auth)
-router.post('/change-password', AuthMiddleware.requireAuth, AuthController.changePassword);
-
-// POST /api/auth/verify-token - Verify token validity
-router.post('/verify-token', AuthController.verifyToken);
-
-// POST /api/auth/logout - Logout
-router.post('/logout', AuthController.logout);
+// POST /api/auth/accounts/:id/reset-password - new temporary password for a branch admin
+router.post('/accounts/:id/reset-password', requireMainAdmin, AuthController.resetAccountPassword);
 
 export default router;

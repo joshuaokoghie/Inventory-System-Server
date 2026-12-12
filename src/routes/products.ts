@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import { ProductController } from '../controllers/productController';
-import { AuthMiddleware } from '../middleware/authMiddleware';
 
 const router = Router();
 
@@ -24,18 +23,18 @@ router.get('/:id', ProductController.getProductById);
 // ========== PROTECTED ROUTES (Admin auth required) ==========
 
 // GET /api/products/with-margin - Get products with profit margin (for dashboard) - PROTECTED
-router.get('/with-margin', AuthMiddleware.requireAuth, ProductController.getProductsWithMargin);
+router.get('/with-margin', ProductController.getProductsWithMargin);
 
 // POST /api/products - Create new product - PROTECTED
-router.post('/', AuthMiddleware.requireAuth, ProductController.createProduct);
+router.post('/', ProductController.createProduct);
 
 // PUT /api/products/:id - Update product - PROTECTED
-router.put('/:id', AuthMiddleware.requireAuth, ProductController.updateProduct);
+router.put('/:id', ProductController.updateProduct);
 
 // PATCH /api/products/:id/stock - Update stock only - PROTECTED
-router.patch('/:id/stock', AuthMiddleware.requireAuth, ProductController.updateStock);
+router.patch('/:id/stock', ProductController.updateStock);
 
 // DELETE /api/products/:id - Delete product - PROTECTED
-router.delete('/:id', AuthMiddleware.requireAuth, ProductController.deleteProduct);
+router.delete('/:id', ProductController.deleteProduct);
 
 export default router;

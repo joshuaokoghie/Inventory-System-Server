@@ -14,3 +14,5 @@ dist/
 .idea/
 *.sublime-workspace
 *.sublime-project       
+# Real admin emails for scripts/migrate-admin-accounts.mjs
+scripts/accounts.json

@@ -1,9 +1,19 @@
-import { Pool, PoolClient } from 'pg';
-import { initializeDatabase, pool } from '../config/database';  
+import { Pool, PoolClient, QueryResult } from 'pg';
+import { pool, checkDatabaseConnection } from '../config/database';
+import { currentClaims } from '../db/requestContext';
 
+// Every query runs as the signed-in user. In a transaction, the connection
+// switches to the `authenticated` role and sets the user's verified JWT claims,
+// which is what Supabase's Data API does. Row Level Security then decides
+// which rows the query can see or change, and auth.uid() works in SQL. Both
+// settings are transaction-local, so nothing leaks to the next request that
+// reuses the pooled connection.
+//
+// A query with no signed-in user is refused here, and pos_api has no table
+// privileges of its own, so Postgres would refuse it too.
 class DatabaseService {
   private static instance: DatabaseService;
-  private db: Pool | null = null;
+  private connected = false;
 
   private constructor() {}
 
@@ -15,123 +25,97 @@ class DatabaseService {
   }
 
   public async connect(): Promise<Pool> {
-    if (!this.db) {
-      this.db = await initializeDatabase();
+    if (!this.connected) {
+      await checkDatabaseConnection();
+      this.connected = true;
     }
-    return this.db;
-  }
-
-  public getDatabase(): Pool {
-    if (!this.db) {
-      throw new Error('Database not connected. Call connect() first.');
-    }
-    return this.db;
+    return pool;
   }
 
   public async close(): Promise<void> {
-    if (this.db) {
-      await this.db.end();
-      this.db = null;
+    if (this.connected) {
+      await pool.end();
+      this.connected = false;
       console.log('Database connection pool closed');
     }
   }
 
-  // Utility method for running queries with better error handling
-  public async run(query: string, params: any[] = []): Promise<{ lastID?: number; changes?: number }> {
-    const client = await this.getDatabase().connect();
-    try {
-      const result = await client.query(query, params);
-      return {
-        changes: result.rowCount ?? undefined
-      };
-    } finally {
-      client.release();
+  private async asUser<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+    const claims = currentClaims();
+    if (!claims) {
+      throw new Error('Refusing to run a database query without a signed-in user');
     }
-  }
 
-  public async get<T>(query: string, params: any[] = []): Promise<T | undefined> {
-    const client = await this.getDatabase().connect();
-    try {
-      const result = await client.query(query, params);
-      return result.rows[0] as T;
-    } finally {
-      client.release();
-    }
-  }
-
-  public async all<T>(query: string, params: any[] = []): Promise<T[]> {
-    const client = await this.getDatabase().connect();
-    try {
-      const result = await client.query(query, params);
-      return result.rows as T[];
-    } finally {
-      client.release();
-    }
-  }
-
-  // Transaction support for PostgreSQL
-  public async transaction<T>(callback: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.getDatabase().connect();
-    
+    const client = await pool.connect();
+    let broken = false;
     try {
       await client.query('BEGIN');
-      const result = await callback(client);
+      await client.query(
+        "select set_config('role', 'authenticated', true), set_config('request.jwt.claims', $1, true)",
+        [JSON.stringify(claims)]
+      );
+      const result = await work(client);
       await client.query('COMMIT');
       return result;
     } catch (error) {
-      await client.query('ROLLBACK');
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        broken = true; // do not return a connection in an unknown state to the pool
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(broken);
     }
+  }
+
+  public async run(query: string, params: any[] = []): Promise<{ lastID?: number; changes?: number }> {
+    const result = await this.asUser((client) => client.query(query, params));
+    return { changes: result.rowCount ?? undefined };
+  }
+
+  public async get<T>(query: string, params: any[] = []): Promise<T | undefined> {
+    const result = await this.asUser((client) => client.query(query, params));
+    return result.rows[0] as T;
+  }
+
+  public async all<T>(query: string, params: any[] = []): Promise<T[]> {
+    const result = await this.asUser((client) => client.query(query, params));
+    return result.rows as T[];
+  }
+
+  public async query(query: string, params: any[] = []): Promise<QueryResult<any>> {
+    return this.asUser((client) => client.query(query, params));
+  }
+
+  // Several statements in one transaction, all as the signed-in user.
+  public async transaction<T>(callback: (client: PoolClient) => Promise<T>): Promise<T> {
+    return this.asUser(callback);
+  }
+
+  public async multiInsert(baseQuery: string, values: any[][]): Promise<void> {
+    await this.asUser(async (client) => {
+      for (const params of values) {
+        await client.query(baseQuery, params);
+      }
+    });
   }
 
   public async getTotalStockWorth(pharmacyId: string): Promise<number> {
     const result = await this.get<{ total_worth: number }>(`
-      SELECT COALESCE(SUM(stock * buy_price), 0) as total_worth 
-      FROM products 
+      SELECT COALESCE(SUM(stock * buy_price), 0) as total_worth
+      FROM products
       WHERE pharmacy_id = $1
     `, [pharmacyId]);
-    
+
     return result?.total_worth || 0;
   }
 
-  // Get database info
   public getDatabaseInfo() {
     return {
-      connected: !!this.db,
+      connected: this.connected,
       databaseType: 'PostgreSQL'
     };
-  }
-
-  // Additional PostgreSQL-specific helper methods
-  public async query(query: string, params: any[] = []): Promise<any> {
-    const client = await this.getDatabase().connect();
-    try {
-      const result = await client.query(query, params);
-      return result;
-    } finally {
-      client.release();
-    }
-  }
-
-  // For bulk operations
-  public async multiInsert<T>(baseQuery: string, values: any[][]): Promise<void> {
-    const client = await this.getDatabase().connect();
-    try {
-      await client.query('BEGIN');
-      
-      for (const params of values) {
-        await client.query(baseQuery, params);
-      }
-      
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK');
-      throw error;
-    } finally {
-      client.release();
-    }
   }
 }
 

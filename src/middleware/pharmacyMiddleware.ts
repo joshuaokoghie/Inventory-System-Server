@@ -1,4 +1,11 @@
 // server/src/middleware/pharmacyMiddleware.ts
+//
+// Decides which branch a request works on. Runs after requireUser.
+//   * A branch admin always works on their own branch; any header is ignored.
+//   * The main admin picks a branch with the `x-pharmacy-id` header (the app
+//     remembers the choice in the browser); without one, the first active branch.
+// Nothing is stored on the server, so one person switching branch no longer
+// switches it for everyone. RLS enforces the same rules in the database.
 
 import { Request, Response, NextFunction } from 'express';
 import { dbService } from '../models/database';
@@ -15,178 +22,101 @@ interface Pharmacy {
   updated_at: string;
 }
 
-let currentPharmacy: Pharmacy | null = null;
-
 export const PharmacyMiddleware = {
-  // Middleware to set pharmacy ID from request - MAKE IT OPTIONAL
-  async setPharmacyFromRequest(req: Request, _res: Response, next: NextFunction): Promise<void> {
+  async setPharmacyFromRequest(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      // Skip pharmacy setting for pharmacy creation endpoints
-      if (req.path === '/pharmacies' && req.method === 'POST') {
-        console.log('🔄 Skipping pharmacy middleware for pharmacy creation');
-        next();
-        return;
+      const auth = req.auth!;
+      let pharmacy: Pharmacy | null = null;
+
+      if (auth.role === 'branch_admin') {
+        pharmacy = await getPharmacyById(auth.pharmacyId!);
+        if (!pharmacy) {
+          res.status(403).json({
+            success: false,
+            error: 'Your pharmacy is not active. Ask the main administrator.'
+          });
+          return;
+        }
+      } else {
+        const requested = (req.headers['x-pharmacy-id'] as string) || (req.query.pharmacyId as string) || '';
+        if (requested) pharmacy = await getPharmacyById(requested);
+        if (!pharmacy) pharmacy = await getFirstActivePharmacy();
       }
 
-      // Priority order: header > query param > current stored pharmacy > first active pharmacy
-      const pharmacyId = req.headers['x-pharmacy-id'] as string || 
-                        req.query.pharmacyId as string ||
-                        (currentPharmacy?.id || await getFirstActivePharmacyId());
-
-      if (!pharmacyId) {
-        console.log('⚠️ No pharmacy available yet - continuing without pharmacy context');
-        // Don't fail - just continue without pharmacy context
-        next();
-        return;
+      if (pharmacy) {
+        req.pharmacyId = pharmacy.id;
+        req.pharmacy = pharmacy;
       }
-
-      // Get pharmacy from database
-      const pharmacy = await getPharmacyById(pharmacyId);
-      
-      if (!pharmacy) {
-        console.log('⚠️ Pharmacy not found - continuing without pharmacy context');
-        next();
-        return;
-      }
-
-      // Set pharmacy in request object for controllers to use
-      req.pharmacyId = pharmacy.id;
-      req.pharmacy = pharmacy;
-
-      console.log(`🏪 Pharmacy middleware: Using ${pharmacy.name} (${pharmacy.id})`);
-      
       next();
     } catch (error) {
-      console.error('Error in pharmacy middleware:', error);
-      // Don't fail the request - just continue without pharmacy context
-      next();
+      next(error);
     }
   },
 
-  async getCurrentPharmacy(_req: Request, res: Response): Promise<void> {
-    try {
-      if (!currentPharmacy) {
-        currentPharmacy = await getFirstActivePharmacy();
-      }
-
-      if (!currentPharmacy) {
-        res.json({
-          success: true,
-          data: null, // Return null instead of error
-          message: 'No pharmacy available. Please create a pharmacy first.'
-        });
-        return;
-      }
-
-      res.json({
-        success: true,
-        data: currentPharmacy
-      });
-    } catch (error) {
-      console.error('Error getting current pharmacy:', error);
-      res.status(500).json({
-        success: false,
-        error: 'Failed to get current pharmacy'
-      });
-    }
+  async getCurrentPharmacy(req: Request, res: Response): Promise<void> {
+    res.json({
+      success: true,
+      data: req.pharmacy ?? null,
+      ...(req.pharmacy ? {} : { message: 'No pharmacy available. Please create a pharmacy first.' })
+    });
   },
 
+  // Checks that the caller may work on the requested branch and returns it.
+  // The browser stores the choice and sends it as x-pharmacy-id from then on.
   async switchPharmacy(req: Request, res: Response): Promise<void> {
     try {
       const { pharmacyId } = req.body;
-      
+
       if (!pharmacyId) {
-        res.status(400).json({
-          success: false,
-          error: 'Pharmacy ID is required'
-        });
+        res.status(400).json({ success: false, error: 'Pharmacy ID is required' });
+        return;
+      }
+
+      if (req.auth!.role === 'branch_admin' && pharmacyId !== req.auth!.pharmacyId) {
+        res.status(403).json({ success: false, error: 'You can only work on your own pharmacy.' });
         return;
       }
 
       const pharmacy = await getPharmacyById(pharmacyId);
-      
       if (!pharmacy) {
-        res.status(404).json({
-          success: false,
-          error: 'Pharmacy not found'
-        });
+        res.status(404).json({ success: false, error: 'Pharmacy not found' });
         return;
       }
 
-      currentPharmacy = pharmacy;
-      
-      res.json({
-        success: true,
-        data: pharmacy
-      });
+      res.json({ success: true, data: pharmacy });
     } catch (error) {
       console.error('Error switching pharmacy:', error);
-      res.status(500).json({
-        success: false,
-        error: 'Failed to switch pharmacy'
-      });
+      res.status(500).json({ success: false, error: 'Failed to switch pharmacy' });
     }
   },
 
   async getAllPharmacies(_req: Request, res: Response): Promise<void> {
     try {
-      const pharmacies = await getAllActivePharmacies();
-      
-      res.json({
-        success: true,
-        data: pharmacies
-      });
+      // RLS returns only the caller's branch for a branch admin, all for the main admin.
+      const pharmacies = await dbService.all<Pharmacy>(
+        'SELECT * FROM pharmacies WHERE is_active = true ORDER BY created_at'
+      );
+      res.json({ success: true, data: pharmacies });
     } catch (error) {
       console.error('Error getting all pharmacies:', error);
-      res.status(500).json({
-        success: false,
-        error: 'Failed to get pharmacies'
-      });
+      res.status(500).json({ success: false, error: 'Failed to get pharmacies' });
     }
   }
 };
 
-// Database helper functions - UPDATED FOR POSTGRESQL
 async function getPharmacyById(id: string): Promise<Pharmacy | null> {
-  try {
-    const pharmacy = await dbService.get<Pharmacy>(
-      'SELECT * FROM pharmacies WHERE id = $1 AND is_active = true',
-      [id]
-    );
-    return pharmacy || null;
-  } catch (error) {
-    console.error('Error getting pharmacy by ID:', error);
-    return null;
-  }
+  const pharmacy = await dbService.get<Pharmacy>(
+    'SELECT * FROM pharmacies WHERE id = $1 AND is_active = true',
+    [id]
+  );
+  return pharmacy || null;
 }
 
 async function getFirstActivePharmacy(): Promise<Pharmacy | null> {
-  try {
-    const pharmacy = await dbService.get<Pharmacy>(
-      'SELECT * FROM pharmacies WHERE is_active = true ORDER BY created_at LIMIT 1'
-    );
-    return pharmacy || null;
-  } catch (error) {
-    console.error('Error getting first active pharmacy:', error);
-    return null;
-  }
-}
-
-async function getFirstActivePharmacyId(): Promise<string | null> {
-  const pharmacy = await getFirstActivePharmacy();
-  return pharmacy?.id || null;
-}
-
-async function getAllActivePharmacies(): Promise<Pharmacy[]> {
-  try {
-    const pharmacies = await dbService.all<Pharmacy>(
-      'SELECT * FROM pharmacies WHERE is_active = true ORDER BY created_at'
-    );
-    return pharmacies || [];
-  } catch (error) {
-    console.error('Error getting all active pharmacies:', error);
-    return [];
-  }
+  const pharmacy = await dbService.get<Pharmacy>(
+    'SELECT * FROM pharmacies WHERE is_active = true ORDER BY created_at LIMIT 1'
+  );
+  return pharmacy || null;
 }
 
 // Extend Express Request type to include pharmacy info

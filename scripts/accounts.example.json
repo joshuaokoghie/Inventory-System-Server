@@ -1,0 +1,14 @@
+[
+  {
+    "email": "OWNER-EMAIL@example.com",
+    "role": "main_admin",
+    "legacyUsername": "solomonmed",
+    "pharmacyId": null
+  },
+  {
+    "email": "MAIN-BRANCH-ADMIN@example.com",
+    "role": "branch_admin",
+    "username": "main-branch",
+    "pharmacyId": "pharmacy_main"
+  }
+]

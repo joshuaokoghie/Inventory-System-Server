@@ -13,6 +13,7 @@ console.log('DATABASE_URL loaded:', !!process.env.DATABASE_URL);
 console.log('NODE_ENV loaded:', process.env.NODE_ENV);
 
 import { dbService } from './models/database';
+import { requireUser } from './middleware/authMiddleware';
 import { PharmacyMiddleware } from './middleware/pharmacyMiddleware';
 import productRoutes from './routes/products';
 import saleRoutes from './routes/sales';
@@ -21,9 +22,7 @@ import servicesRoutes from './routes/services';
 import serviceSalesRoutes from './routes/serviceSales';
 import authRoutes from './routes/auth';
 import pharmacyRoutes from './routes/pharmacyRoutes';
-import gatekeeperRoutes from './routes/gatekeeper';
 import salesHistoryRoutes from './routes/salesHistory';
-import { GatekeeperController } from './controllers/GatekeeperController';
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -122,29 +121,12 @@ app.use(morgan('combined'));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
-app.use('/api', PharmacyMiddleware.setPharmacyFromRequest);
-
-app.get('/api/pharmacy/current', PharmacyMiddleware.getCurrentPharmacy);
-app.post('/api/pharmacy/switch', PharmacyMiddleware.switchPharmacy);
-app.get('/api/pharmacy/all', PharmacyMiddleware.getAllPharmacies);
-
 async function startServer() {
   try {
     await dbService.connect();
     console.log('Database connected successfully');
 
-    GatekeeperController.initializeAccessCode();
-
-    app.use('/api/pharmacies', pharmacyRoutes);
-    app.use('/api/products', productRoutes);
-    app.use('/api/sales', saleRoutes);
-    app.use('/api/sales-history', salesHistoryRoutes);
-    app.use('/api/dashboard', dashboardRoutes);
-    app.use('/api/services', servicesRoutes);
-    app.use('/api/service-sales', serviceSalesRoutes);
-    app.use('/api/auth', authRoutes);
-    app.use('/api/gatekeeper', gatekeeperRoutes);
-
+    // Public endpoints: no data in them.
     app.get('/api/health', (_req, res) => {
       res.json({ 
         success: true, 
@@ -185,6 +167,23 @@ async function startServer() {
     app.get('/', (_req, res) => {
       res.redirect('/api');
     });
+
+    // Everything else needs a signed-in admin (Supabase Auth). From here on,
+    // every database query runs as that user, so RLS limits it to their branch.
+    app.use('/api', requireUser, PharmacyMiddleware.setPharmacyFromRequest);
+
+    app.get('/api/pharmacy/current', PharmacyMiddleware.getCurrentPharmacy);
+    app.post('/api/pharmacy/switch', PharmacyMiddleware.switchPharmacy);
+    app.get('/api/pharmacy/all', PharmacyMiddleware.getAllPharmacies);
+
+    app.use('/api/auth', authRoutes);
+    app.use('/api/pharmacies', pharmacyRoutes);
+    app.use('/api/products', productRoutes);
+    app.use('/api/sales', saleRoutes);
+    app.use('/api/sales-history', salesHistoryRoutes);
+    app.use('/api/dashboard', dashboardRoutes);
+    app.use('/api/services', servicesRoutes);
+    app.use('/api/service-sales', serviceSalesRoutes);
 
     app.use((req, res) => {
       if (req.originalUrl.startsWith('/api/')) {
